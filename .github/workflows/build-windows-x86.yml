@@ -1,0 +1,107 @@
+# 在 GitHub 的 Windows 运行时上产出 32 位 exe
+# ============================================
+# 构建环境与 amsauto/.github/workflows/build.yml 保持一致：
+#   windows-2022 + actions/setup-python@v5 + python 3.8 x86
+#
+# 为什么 Python 3.8 + x86：
+#   · 目标机是 Win7 32 位；Python 3.9+ 已不支持 Win7，3.8 是最后一条线
+#   · 必须 32 位解释器，打出来的 PE 才是 32 位
+#   · PyInstaller 固定 5.13.2（6.x 起不再保证 Win7 兼容）
+#
+# 触发方式：
+#   · Actions 页面手动 Run workflow（workflow_dispatch）
+#   · 推送到 main、且改动涉及源码/打包配置
+#   · 推送 v 开头的 tag（自动附加到 Release）
+#
+# 产物：
+#   dist/营销库迁移核对工具.exe                 单文件程序
+#   dist/营销库迁移核对工具-win7-x86.zip        程序 + doc 数据目录 + 使用说明
+name: build-windows-x86
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ "main" ]
+    paths:
+      - '*.py'
+      - 'build.spec'
+      - 'requirements.txt'
+      - 'doc/**'
+      - '.github/workflows/build-windows-x86.yml'
+    tags:
+      - "v*"
+
+permissions:
+  contents: write   # 打 tag 时用于创建 Release
+
+env:
+  PYTHONUTF8: "1"
+  PYTHONIOENCODING: "utf-8"
+
+jobs:
+  build:
+    timeout-minutes: 30
+    runs-on: windows-2022
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 32 位 Python 3.8
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+          architecture: 'x86'
+
+      - name: 确认解释器是 32 位
+        shell: pwsh
+        run: python -c "import struct, sys; assert struct.calcsize('P') * 8 == 32, sys.version; print('32-bit OK:', sys.version)"
+
+      - name: 安装依赖
+        shell: pwsh
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install "pyinstaller==5.13.2"
+          python -m pip list
+
+      - name: 打包 exe
+        shell: pwsh
+        run: python -m PyInstaller --clean --noconfirm build.spec
+
+      - name: 校验产物为 32 位（PE machine = 0x14c）
+        shell: pwsh
+        run: |
+          python -c "import struct; p1=r'dist\营销库迁移核对工具.exe'; f=open(p1,'rb'); f.seek(0x3c); off=struct.unpack('<I', f.read(4))[0]; f.seek(off+4); m=struct.unpack('<H', f.read(2))[0]; print('PE machine = 0x%04x' % m); assert m == 0x14c, 'NOT x86!'"
+          Get-Item "dist\营销库迁移核对工具.exe" | Select-Object Name, Length
+
+      - name: 组装部署包（exe + doc 数据目录）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = Join-Path $PWD "stage\营销库迁移核对工具"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "dist\营销库迁移核对工具.exe" $stage
+          if (Test-Path "doc") {
+            Copy-Item "doc" $stage -Recurse
+          }
+          Copy-Item "使用说明.md" $stage
+          $zip = Join-Path $PWD "dist\营销库迁移核对工具-win7-x86.zip"
+          Push-Location $stage
+          & "${env:ProgramFiles}\7-Zip\7z.exe" a -tzip -mx=9 $zip "*"
+          Pop-Location
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: sjyz-xy-win7-x86
+          path: |
+            dist/营销库迁移核对工具.exe
+            dist/营销库迁移核对工具-win7-x86.zip
+          if-no-files-found: error
+
+      - name: 发布到 Release（仅 tag 触发）
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/营销库迁移核对工具.exe
+            dist/营销库迁移核对工具-win7-x86.zip
