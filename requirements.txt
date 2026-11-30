@@ -1,0 +1,3 @@
+# 营销库迁移核对报告 - Python 依赖
+# 安装：python -m pip install -r requirements.txt
+openpyxl>=3.0.0
