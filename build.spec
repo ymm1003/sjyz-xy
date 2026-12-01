@@ -182,7 +182,6 @@ a = Analysis(
         "distutils", "setuptools", "pip", "tkinter",
     ],
     noarchive=False,
-    optimize=0,
 )
 
 pyz = PYZ(a.pure)
