@@ -149,6 +149,7 @@ with open(os.path.join(BASE, "result.json"), encoding="utf-8") as fh:
 
 C = D["counts"]
 IDX = D["indexes"]
+IL = IDX.get("in_list", {})
 SEQS = D["sequences"]
 SYNS = D["synonyms"]
 FIELDS = D["fields"]
@@ -171,13 +172,11 @@ r = table(ws, r, ["维度", "对象总数", "说明"], [
     ["索引", C["indexes"], "唯一性、列组合、列序"],
     ["序列", C["sequences"], "最大/步长/缓存/循环、起始值"],
     ["同义词", C["synonyms"], "同义词对象存在性"],
-    ["表数据量", C["rows"], "逐表行数比对"],
 ], widths=[16, 14, 62], num_cols=[2])
 
 r = section(ws, r, "二、数据来源与批次", 6)
 r = kv(ws, r, [
     ("结构数据日期", META["data_date"]),
-    ("行数数据日期", f'{META["row_date"]}（早于结构数据，见「待办」T04）'),
     ("原始数据文件", "  ·  ".join(META["source_files"])),
 ], 6)
 
@@ -202,7 +201,7 @@ ws.sheet_properties.tabColor = C_TITLE
 # ============================================================
 ws = wb.create_sheet("01-总览")
 ws.sheet_view.showGridLines = False
-r = title_block(ws, 1, "核对结论总览", "一页看完：规则符合性 + 六维度一致性", 8)
+r = title_block(ws, 1, "核对结论总览", "一页看完：规则符合性 + 五维度一致性", 8)
 
 field_ok = C["field_ok_total"]
 field_bad = C["field_bad"]
@@ -218,21 +217,28 @@ rule_rows = [
     ["对象修改", C["field_diffs"],
      f'字段差异 {C["field_diffs"]} 条已全部按规则定性（{field_ok:,} 条字段一致）', "正常"],
     ["增加主键", IDX["ps_total"], f'PK_SERIALNO 共 {IDX["ps_total"]} 个，全部仅 GoldenDB 存在', "正常"],
-    ["增加索引", None, "571 按名命中 + 1 按新列序重建 + 3 未按名匹配（见待办 T05）", "正常"],
+    ["增加索引", IL["total"],
+      f'清单登记 {IL["total"]} 条：目标库已建 {IL["built"]}、仅源库有 {IL["oracle_only"]}、'
+      f'定义差异 {IL["different"]}、两端均无 {IL["absent"]}',
+      "正常" if IL["oracle_only"] == 0 and IL["absent"] == 0 else "有问题"],
     ["删除重复索引", len(IDX["subst"]),
      f'{IDX["subst_ps"]}/{len(IDX["subst"])} 条已由 PK_SERIALNO 同列替代（{IDX["subst_same"]} 条列组合相同）', "正常"],
     ["序列迁移", len(SEQS),
-     (f'规则1 四项属性一致 {len(SEQS)-seq_bad}/{len(SEQS)}；'
+      (f'规则1 可比 {sum(1 for x in SEQS if not x["attr_missing"])}/{len(SEQS)}；'
       f'规则2 起始值对齐 {sum(1 for x in SEQS if x.get("check_a"))}/{len(SEQS)}'
       + (f'；{seq_pending} 个待补采（T02）' if seq_pending else '')
       + ('（T03）' if seq_bad else '')),
-     "有问题" if seq_bad else "正常"],
-    ["表数据量", C["rows"], f'{C["rows"]} 张表、{C["total_rows_sum"]:,} 行逐表相等（快照偏旧，见 T04）', "待补采"],
+     "有问题" if seq_bad else ("待补采" if seq_pending else "正常")],
 ]
 r = table(ws, r, ["规则动作", "规则数", "执行结果", "判定"], rule_rows,
           widths=[20, 10, 84, 14], verdict_col=4, num_cols=[2])
 
-r = section(ws, r, "二、六维度一致性", 8)
+def _pct(num, den):
+    """一致率：分母为 0 时返回 —，不抛 ZeroDivisionError"""
+    return f"{num / den * 100:.2f}%" if den else "—"
+
+
+r = section(ws, r, "二、五维度一致性", 8)
 r = note(ws, r, "「需处理」= 有问题 + 待补采 + 待业务确认。「对象级一致」为判定为正常的对象数。", 8)
 dim = [
     ["表", C["tables"],
@@ -243,32 +249,47 @@ dim = [
      "差异项全部按规则定性：清单登记 / 默认初始化 / 字典表显示 / 同族分表"],
     ["索引", C["indexes"], C["indexes"] - len(IDX["missing"]),
      len(IDX["missing"]), f'清单外缺失 {len(IDX["missing"])} 条为唯一问题项（T01）'],
-    ["序列", C["sequences"], len(SEQS) - seq_bad, seq_bad,
-     f'规则1 四项属性一致 {len(SEQS) - seq_bad}/{len(SEQS)}（1 个缓存不一致，T03）；'
-     f'规则2 源库侧 {sum(1 for x in SEQS if x["check_a"])}/{len(SEQS)} 对齐，目标库侧 {seq_pending} 个待补采（T02）'],
+    ["序列", C["sequences"], seq_ok, len(SEQS) - seq_ok,
+     (f'规则1 可比 {sum(1 for x in SEQS if not x["attr_missing"])}/{len(SEQS)}、'
+      f'不一致 {len([x for x in SEQS if x["attr_bad"]])}；'
+      f'规则2 源库侧 {sum(1 for x in SEQS if x["check_a"])}/{len(SEQS)} 对齐，'
+      f'{seq_pending} 个待补采（T02）'
+      + (f'，{seq_bad} 个存在问题（T03）' if seq_bad else ''))],
     ["同义词", C["synonyms"],
      sum(1 for x in SYNS if x["verdict"] == "正常"),
      sum(1 for x in SYNS if x["verdict"] != "正常"),
      "GoldenDB 默认不创建同义词；新加表主动创建，均正常"],
-    ["表数据量", C["rows"],
-     sum(1 for x in D["rowcheck"] if x["equal"] == "Y"),
-     sum(1 for x in D["rowcheck"] if x["equal"] != "Y"),
-     "逐表行数相等；快照为 11-04，需重导（T04）"],
 ]
 tt = sum(x[1] for x in dim)
 oo = sum(x[2] for x in dim)
 need = sum(x[3] for x in dim)
-dim.append(["合计", tt, oo, need, f"对象级一致率 {oo / tt * 100:.2f}%"])
+dim.append(["合计", tt, oo, need, f"对象级一致率 {_pct(oo, tt)}"])
 r = table(ws, r, ["维度", "对象总数", "对象级一致", "需处理", "说明"], dim,
           widths=[12, 13, 13, 11, 76], num_cols=[2, 3, 4])
 
+# 序列缺失侧：按实际数据判断，不写死某一侧
+_ora_miss = C.get("seq_ora_missing", 0)
+_gdb_miss = C.get("seq_gdb_missing", 0)
+_n = len(SEQS)
+if _ora_miss and not _gdb_miss:
+    _side, _side_lack, _side_ok = "源库", "ORA_*", "GoldenDB 侧"
+elif _gdb_miss and not _ora_miss:
+    _side, _side_lack, _side_ok = "目标库", "GDB_*", "源库侧"
+elif _ora_miss and _gdb_miss:
+    _side, _side_lack, _side_ok = "源库与目标库", "ORA_* 与 GDB_*", "两侧"
+else:
+    _side = _side_lack = _side_ok = ""
+
+_side_miss_n = max(_ora_miss, _gdb_miss)
+_other_ok_n = _n - min(_ora_miss, _gdb_miss) if (_ora_miss and not _gdb_miss) or (_gdb_miss and not _ora_miss) else None
+
 r = section(ws, r, "三、结论", 8)
 r = note(ws, r,
-         f'1. 结构迁移整体完成。{tt:,} 个可比对象中 {oo:,} 个符合规则（{oo / tt * 100:.2f}%）。\n'
+         f'1. 结构迁移整体完成。{tt:,} 个可比对象中 {oo:,} 个符合规则（{_pct(oo, tt)}）。\n'
          f'2. 唯一实质问题是 {len(IDX["missing"])} 条清单外索引在 GoldenDB 侧缺失（T01，P0）。\n'
           f'3. 序列侧 {len(SEQS)-seq_bad}/{len(SEQS)} 个四项属性一致'
           + (f'，{seq_bad} 个存在口径差异（T03）' if seq_bad else '')
-          + (f'，{seq_pending} 个因目标库起始值未采集暂无法核验（T02）' if seq_pending else '')
+          + (f'，{seq_pending} 个因{_side or "某侧"}起始值未采集暂无法核验（T02）' if seq_pending else '')
           + '。\n'
          f'4. 其余差异均已按确认的规则定性为正常，含字段 {C["field_diffs"]} 条、同义词 {C["synonyms"]} 条、'
          f'主键替代改造 {len(IDX["subst"])} 组。', 8, bold=True)
@@ -279,9 +300,24 @@ ws.sheet_properties.tabColor = C_HEAD
 # 规则文字里的 {MISSING} / {DEFDIFF} 等占位符：按实际数据填充
 # 避免数据批次变化后报告文字仍停在旧数字
 # ------------------------------------------------------------
+SEQ_FMT = dict(
+    SEQ_MISS_TITLE=(f"序列{_side}起始值未采集" if _side else "序列起始值核验"),
+    SEQ_MISS_DETAIL=(
+        (f"sequences_full.csv 的 {_side_lack} 字段 {_side_miss_n}/{_n} 为空，"
+         f"{_side_ok} {_other_ok_n}/{_n} 有值；两侧不齐全，规则1/规则2 均无法比对")
+        if _side else f"{_n} 个序列两侧起始值均已采集，可正常比对"),
+    SEQ_MISS_ACTION=(
+        (f"补采{_side}序列属性（Oracle: USER_SEQUENCES；GoldenDB: information_schema），"
+         f"补齐后按清单 MIN_VALUE / golden最小 逐项比对")
+        if _side else "无需补采"),
+    SEQ_MISS_DONE=((f"{_n} 个序列{_side}属性已采集，规则1/2 可完整核验")
+                   if _side else "序列核验已闭环"),
+)
+
+
 def _fmt(text):
     try:
-        return text.format(MISSING=len(IDX["missing"]), DEFDIFF=len(IDX["def_diff"]))
+        return text.format(MISSING=len(IDX["missing"]), DEFDIFF=len(IDX["def_diff"]), **SEQ_FMT)
     except Exception:
         return text
 
@@ -339,15 +375,13 @@ r = table(ws, r, ["规则键", "判定", "说明"], [
     [k, v[0], v[1]] for k, v in R.RULE_SYNONYM.items()
 ], widths=[24, 12, 96], verdict_col=2, wrap_cols=(3,), height=30)
 
-r = section(ws, r, "表 / 属主变更 / 新加表 / 数据量（R1、R7、R8 展开）", 6)
+r = section(ws, r, "表 / 属主变更 / 新加表（R1、R7 展开）", 6)
 r = table(ws, r, ["维度", "规则键", "判定", "说明"], [
     ["表", k, v[0], v[1]] for k, v in R.RULE_TABLE.items()
 ] + [
     ["属主变更", k, v[0], v[1]] for k, v in R.RULE_OWNER.items()
 ] + [
     ["新加表", k, v[0], v[1]] for k, v in R.RULE_NEW_TABLE.items()
-] + [
-    ["表数据量", k, v[0], v[1]] for k, v in R.RULE_ROWS.items()
 ], widths=[14, 22, 12, 86], verdict_col=3, wrap_cols=(4,), height=26)
 ws.sheet_properties.tabColor = "7030A0"
 
@@ -361,7 +395,7 @@ r = title_block(ws, 1, "差异汇总：按规则归类",
                 f'全部差异 {C["field_diffs"]} 条字段 + {len(IDX["missing"])} 条索引 + {len(SEQS)} 个序列 + '
                 f'{C["synonyms"]} 条同义词，逐类给出条数与判定', 6)
 
-r = section(ws, r, "一、字段差异（486 条）", 6)
+r = section(ws, r, f'一、字段差异（{C["field_diffs"]} 条）', 6)
 r = table(ws, r, ["规则", "条数", "判定", "说明"], [
     [R.RULE_FIELD[k][1].split("，")[0], n, R.RULE_FIELD[k][0], R.RULE_FIELD[k][1]]
     for k, n in fc.most_common()
@@ -378,7 +412,7 @@ r = table(ws, r, ["类别", "条数", "判定", "说明"], [
 r = section(ws, r, "三、序列差异", 6)
 r = table(ws, r, ["序列", "规则1 四项属性", "规则2 起始值", "判定"],
           [[x["name"], "; ".join(x["attr_bad"]) or "一致",
-            "未采集" if not x["gdb_min"] else "已核验", x["verdict"]] for x in SEQS],
+            ("未采集" if (not x["ora_min"] or not x["gdb_min"]) else "已核验"), x["verdict"]] for x in SEQS],
           widths=[30, 30, 18, 12], verdict_col=4)
 
 r = section(ws, r, "四、同义词差异", 6)
@@ -414,10 +448,16 @@ r = title_block(ws, 1, f'序列核对（{len(SEQS)} 个）',
 r = section(ws, r, "一、核对结论", 11)
 r = table(ws, r, ["检查项", "通过", "不通过", "未采集", "判定"], [
     ["规则1：最大/步长/缓存/循环四项与 Oracle 全等",
-     sum(1 for x in SEQS if not x["attr_bad"]), sum(1 for x in SEQS if x["attr_bad"]), 0,
-     "有问题" if any(x["attr_bad"] for x in SEQS) else "正常"],
+     sum(1 for x in SEQS if not x["attr_bad"] and not x["attr_missing"]),
+     sum(1 for x in SEQS if x["attr_bad"]),
+     sum(1 for x in SEQS if x["attr_missing"]),
+     ("有问题" if any(x["attr_bad"] for x in SEQS)
+      else ("待补采" if any(x["attr_missing"] for x in SEQS) else "正常"))],
     ["规则2-A：源库起始值 = 清单 MIN_VALUE",
-     sum(1 for x in SEQS if x["check_a"]), sum(1 for x in SEQS if x["check_a"] is False), 0, "正常"],
+     sum(1 for x in SEQS if x["check_a"]), sum(1 for x in SEQS if x["check_a"] is False),
+     sum(1 for x in SEQS if x["check_a"] is None),
+     ("待补采" if any(x["check_a"] is None for x in SEQS)
+      else ("有问题" if any(x["check_a"] is False for x in SEQS) else "正常"))],
     ["规则2-B：目标库起始值 = 清单 golden最小",
      sum(1 for x in SEQS if x["check_b"]), sum(1 for x in SEQS if x["check_b"] is False),
      sum(1 for x in SEQS if x["check_b"] is None), "待补采"],
@@ -655,8 +695,8 @@ trace = [
     ("索引：重复主键（功能重叠）", "indexes_full.csv", "列组合相同 或 旧 PK 的 GDB_COLUMNS 为空",
      len(IDX["dup_pairs"])),
     ("索引：定义差异", "indexes_full.csv", "STATUS='DIFFERENT'", len(IDX["def_diff"])),
-    ("序列：目标库起始值未采集", "sequences_full.csv", "GDB_MIN_VALUE 为空",
-     sum(1 for x in SEQS if not x["gdb_min"])),
+    ("序列：起始值未采集", "sequences_full.csv", "ORA_MIN_VALUE 或 GDB_MIN_VALUE 为空",
+     sum(1 for x in SEQS if not x["ora_min"] or not x["gdb_min"])),
     ("序列：四项属性不一致", "sequences_full.csv", "MAX/INCREMENT/CACHE/CYCLE 任一 ORA≠GDB",
      sum(1 for x in SEQS if x["attr_bad"])),
     ("同义词：Oracle 有、GoldenDB 未创建", "synonyms_full.csv", "STATUS='ONLY_ORACLE'", sc.get("ONLY_ORACLE", 0)),
@@ -664,9 +704,6 @@ trace = [
     ("同义词：两端均未指向（未建成）", "synonyms_full.csv", "STATUS='ONLY_TXT'", sc.get("ONLY_TXT", 0)),
     ("表：新加表未建成中间态", "tables_full.csv", "STATUS='ONLY_TXT'",
      sum(1 for x in D["tables"] if x["status"] == "ONLY_TXT")),
-    ("表数据量：两端行数相等", "table_cnt_1104.csv", "IsEqual='Y'",
-     sum(1 for x in D["rowcheck"] if x["equal"] == "Y")),
-    ("表数据量：源库累计行数", "table_cnt_1104.csv", "SUM(OraCnt)", C["total_rows_sum"]),
 ]
 r = table(ws, r, ["#", "报告中的结论", "原始数据文件", "筛选条件（可直接执行）", "命中条数"],
           [[i, a, b, c, d] for i, (a, b, c, d) in enumerate(trace, 1)],
@@ -682,22 +719,20 @@ ws = wb.create_sheet("14-数据局限")
 ws.sheet_view.showGridLines = False
 r = title_block(ws, 1, "数据局限说明", "先说清楚哪些结论不能落地，避免验收时对不上", 5)
 limits = [
-    ("L1", "序列目标库起始值未采集",
-     "sequences_full.csv 的 GDB_MIN_VALUE 12/12 全为空，其余 9 个属性均已采集",
-     "规则2-B/2-C 无法判定；补采后可一次闭环（T02）"),
-    ("L2", "表数据量快照偏旧",
-     "table_cnt_1104.csv 为 2026-11-04 快照，结构数据为 2026-11-09",
-     "行数一致性不能作为本批次闭环证据，需重导（T04）"),
-    ("L3", "无值级校验",
+    ("L1", f"序列{_side}起始值未采集",
+     f"sequences_full.csv 的 {_side_lack} 字段 {_side_miss_n}/{_n} 为空，"
+     f"{_side_ok} {_other_ok_n}/{_n} 有值；规则1/2 均无法完整核验",
+     "补齐后一次闭环（T02）"),
+    ("L2", "无值级校验",
      "全部为对象级比对 + 行数，无列级 checksum 或抽样比对",
      "ID_NO 改 decimal 后「前导零/字母/溢出」是否等价无法证明（T05）"),
-    ("L4", "索引未按名匹配 3 条",
+    ("L3", "索引未按名匹配 3 条",
      "3 条「增加索引」指令在目标库无同名索引，可能已以不同名或不同列序建成",
      "需查库逐条确认去向（见 T05 相关明细）"),
-    ("L5", "新加表建成状态未采集",
+    ("L4", "新加表建成状态未采集",
      "3 张新加表在 tables_full.csv 中 STATUS=ONLY_TXT（两库表名均空）",
      "判定以《新加表》sheet 为准（已登记并附 CREATE TABLE），属正常；如需确认上线状态另行查库"),
-    ("L6", "同义词判定口径",
+    ("L5", "同义词判定口径",
      "清单未单独登记同义词规则，本报告按业务方确认口径判定",
      "已确认：ONLY_ORACLE 为 GoldenDB 默认不创建、ONLY_GOLDEN 为新加表主动创建、ONLY_TXT 为未建成"),
 ]

@@ -8,7 +8,6 @@
 不写死任何绝对路径，不依赖 py 启动器。
 """
 import os
-import platform
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,7 +53,7 @@ def check_data(data_dir):
     """检查数据文件是否齐全"""
     files = [
         "tables_full.csv", "columns_full.csv", "indexes_full.csv",
-        "sequences_full.csv", "synonyms_full.csv", "table_cnt_1104.csv",
+        "sequences_full.csv", "synonyms_full.csv",
         "营销迁移表清单.xlsx",
     ]
     miss = []

@@ -165,13 +165,11 @@ def main():
     # --- 数据文件检查 ---
     print()
     print("数据文件：")
-    data_dir = os.path.join(ROOT, "doc")
-    print(f"  目录 {data_dir}")
-    miss = check_env.check_data(data_dir)
+    miss = check_env.check_data(ROOT)
     if miss:
         print()
         hr("!")
-        print("  缺少数据文件，已中止。请把这些文件放到程序目录的 doc 下：")
+        print("  缺少数据文件，已中止。请把这些文件放到程序目录：")
         for f in miss:
             print(f"    · {f}")
         hr("!")

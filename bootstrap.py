@@ -75,13 +75,5 @@ def app_dir():
     return here
 
 
-def data_dir():
-    """返回"数据文件目录"——程序所在目录下的 doc/。
-
-    原始 CSV 与《营销迁移表清单.xlsx》都放这里，换批次时整体替换该目录即可。
-    """
-    return os.path.join(app_dir(), "doc")
-
-
 fix_console_encoding()
 isolate_sys_path()

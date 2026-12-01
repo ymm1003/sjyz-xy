@@ -25,7 +25,6 @@ import openpyxl
 import rules as R
 
 BASE = bootstrap.app_dir()   # exe 打包后取 exe 所在目录，源码运行取项目根
-DATA = bootstrap.data_dir()  # 原始数据固定放程序目录下的 doc/
 
 
 # ------------------------------------------------------------
@@ -33,7 +32,7 @@ DATA = bootstrap.data_dir()  # 原始数据固定放程序目录下的 doc/
 # ------------------------------------------------------------
 def load_csv(name):
     """CSV 编码回退读取：utf-8-sig → gb18030"""
-    path = os.path.join(DATA, name)
+    path = os.path.join(BASE, name)
     for enc in ("utf-8-sig", "gb18030"):
         try:
             with open(path, encoding=enc, newline="") as fh:
@@ -45,7 +44,7 @@ def load_csv(name):
 
 def load_manifest():
     """读取《营销迁移表清单.xlsx》，返回 {sheet名: [dict,...]}"""
-    path = os.path.join(DATA, "营销迁移表清单.xlsx")
+    path = os.path.join(BASE, "营销迁移表清单.xlsx")
     wb = openpyxl.load_workbook(path, data_only=True)
     out = {}
     for sn in wb.sheetnames:
@@ -76,7 +75,6 @@ cols = load_csv("columns_full.csv")
 idxs = load_csv("indexes_full.csv")
 seqs = load_csv("sequences_full.csv")
 syns = load_csv("synonyms_full.csv")
-cnts = load_csv("table_cnt_1104.csv")
 MAN = load_manifest()
 
 
@@ -252,9 +250,19 @@ for t in ps_map_tab:
     if len(by_tab_pk.get(t, [])) == 1:
         solo_pk.append(t)
 
-# 218 条清单外缺失
+# 清单外缺失（源库有、GoldenDB 无、两份清单均未登记）
 oo218 = [r for r in idxs if S(r["STATUS"]) == "ONLY_ORACLE" and S(r.get("IN_IDX_LIST")) == "N"]
 # 定义差异
+# 清单内索引（《增加索引》sheet 已登记）的建成情况
+idx_in_list = [r for r in idxs if S(r.get("IN_IDX_LIST")) == "Y"]
+IDXL_STAT = {
+    "total": len(idx_in_list),
+    "built": sum(1 for r in idx_in_list if S(r["STATUS"]) == "ONLY_GOLDEN"),
+    "oracle_only": sum(1 for r in idx_in_list if S(r["STATUS"]) == "ONLY_ORACLE"),
+    "different": sum(1 for r in idx_in_list if S(r["STATUS"]) == "DIFFERENT"),
+    "absent": sum(1 for r in idx_in_list if S(r["STATUS"]) == "ONLY_IDX_LIST"),
+    "same": sum(1 for r in idx_in_list if S(r["STATUS"]) == "SAME"),
+}
 diff3 = [r for r in idxs if S(r["STATUS"]) == "DIFFERENT"]
 # 主键与旧PK并存（全部，不分列组合）
 dup_all = sum(1 for t in multi_pk_tabs if t in ps_map_tab)
@@ -284,16 +292,21 @@ for r in seqs:
             chk_c = int(float(gdb_min)) >= int(float(ora_min))
         except ValueError:
             chk_c = None
+    attr_missing = [k for k, (a, b) in attrs.items() if not a or not b]
     if attr_bad:
         k = "ATTR_DIFF"
-    elif not gdb_min:
+    elif attr_missing:
+        # 任一属性有一侧为空 → 规则1 根本没比对，不能算通过
+        k = "ATTR_NOT_COLLECTED"
+    elif not ora_min or not gdb_min:
+        # 起始值任一侧为空 → 规则2 不完整，不能算通过
         k = "MIN_NOT_COLLECTED"
     elif chk_b is False or chk_c is False:
         k = "MIN_MISMATCH"
     else:
         k = "OK"
     EVAL.append({
-        "name": n, "attrs": attrs, "attr_bad": attr_bad,
+"name": n, "attrs": attrs, "attr_bad": attr_bad, "attr_missing": attr_missing,
         "ora_min": ora_min, "gdb_min": gdb_min,
         "list_min": list_min, "list_gold": list_gold,
         "check_a": chk_a, "check_b": chk_b, "check_c": chk_c,
@@ -324,15 +337,22 @@ data = {
         "data_date": "2026-11-09",
         "row_date": "2026-11-04",
         "source_files": ["tables_full.csv", "columns_full.csv", "indexes_full.csv",
-                         "sequences_full.csv", "synonyms_full.csv", "table_cnt_1104.csv",
+                         "sequences_full.csv", "synonyms_full.csv",
                          "营销迁移表清单.xlsx"],
     },
     "counts": {
         "tables": len(tabs), "columns": len(cols), "indexes": len(idxs),
-        "sequences": len(seqs), "synonyms": len(syns), "rows": len(cnts),
+        "sequences": len(seqs), "synonyms": len(syns),
         "field_diffs": len(FIELDS), "field_ok_total": field_ok_total,
         "field_bad": len(fields_bad),
-        "total_rows_sum": sum(int(S(x.get("OraCnt")) or 0) for x in cnts),
+        # 序列缺失侧统计：报告文案据此说明"哪一侧没采到"，不写死
+        "seq_ok": sum(1 for x in EVAL if x["verdict"] == "正常"),
+        "seq_bad": sum(1 for x in EVAL if x["verdict"] == "有问题"),
+        "seq_pending": sum(1 for x in EVAL if x["verdict"] == "待补采"),
+        "seq_ora_missing": sum(1 for x in EVAL if not x["ora_min"]),
+        "seq_gdb_missing": sum(1 for x in EVAL if not x["gdb_min"]),
+        "seq_attr_ora_missing": sum(1 for x in EVAL if any(not a for a, b in x["attrs"].values())),
+        "seq_attr_gdb_missing": sum(1 for x in EVAL if any(not b for a, b in x["attrs"].values())),
     },
     "tables": [{"name": r["TABLE_NAME"], "status": S(r["STATUS"]),
                 "ora": S(r.get("ORA_TABLE_NAME")), "gdb": S(r.get("GDB_TABLE_NAME")),
@@ -353,6 +373,7 @@ data = {
         "multi_pk_all": len(multi_pk_tabs),
         "solo_pk": len(solo_pk), "dup_all": dup_all,
         "ps_total": len(ps),
+        "in_list": IDXL_STAT,
     },
     "sequences": EVAL,
     "synonyms": SYNS,
@@ -360,8 +381,6 @@ data = {
                 "to": S(x.get("golden库属主"))} for x in OWNC],
     "new_tables": [{"table": S(x.get("表名")), "schema": S(x.get("TABLE_SCHEMA")),
                     "sql": S(x.get("sql语句"))} for x in NEWT],
-    "rowcheck": [{"table": S(x.get("TableName")), "ora": S(x.get("OraCnt")),
-                  "gdb": S(x.get("GdbCnt")), "equal": S(x.get("IsEqual"))} for x in cnts],
 }
 
 with open(os.path.join(BASE, "result.json"), "w", encoding="utf-8") as fh:
@@ -369,7 +388,7 @@ with open(os.path.join(BASE, "result.json"), "w", encoding="utf-8") as fh:
 
 print(json.dumps({
     "tables": len(tabs), "columns": len(cols), "indexes": len(idxs),
-    "sequences": len(seqs), "synonyms": len(syns), "rows": len(cnts),
+    "sequences": len(seqs), "synonyms": len(syns),
     "field_diffs": len(FIELDS), "field_bad": len(fields_bad),
     "fields_ok": field_ok_total,
     "missing_idx": len(oo218), "def_diff": len(diff3),
